@@ -83,7 +83,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.onBackgroundClick = { [weak controller] in controller?.close() }
         switcher = controller
         let quitter = LastWindowQuitter(settings: settings, windows: { tracker.windows },
-                                        isTracking: { tracker.isObservingAccessibility })
+                                        isTracking: { tracker.isObservingAccessibility },
+                                        hasUnseenWindow: { tracker.windowServerShowsOpenWindow(pid: $0) })
         lastWindowQuitter = quitter
         controller.onWindowsChange = { [weak quitter] in quitter?.evaluate() }
         // Only take over the native ⌘Tab once our event tap is live; otherwise the user would be left
