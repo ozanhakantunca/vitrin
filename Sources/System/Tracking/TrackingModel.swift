@@ -142,6 +142,23 @@ extension Tracking {
             attributes.subrole == (kAXStandardWindowSubrole as String) && attributes.canMinimize != false
         }
 
+        /// Whether a WindowServer row may be an open window that the inventory doesn't have, judged without
+        /// Accessibility: a normal-level, visible-size window that is on screen, or that sits on a Space
+        /// which isn't showing (where `kAXWindows` can't see it and the brute-force lookup may have failed).
+        ///
+        /// A window that is off screen on a showing Space is minimized, hidden or closed-but-kept, and is not
+        /// one. `spaces` are the window's Spaces and `visibleSpaces` the showing ones; `nil` = unknown, and
+        /// then only an on-screen window counts. This errs towards "yes": a window closed on another Space
+        /// that its app keeps around looks the same as an open one there.
+        static func mayBeOpenWindow(_ record: WindowServerRecord, spaces: [SpaceID]?,
+                                    visibleSpaces: Set<SpaceID>?) -> Bool {
+            guard record.layer == normalLevel, record.alpha > 0,
+                  record.bounds.width >= minimumSide || record.bounds.height >= minimumSide else { return false }
+            if record.isOnScreen { return true }
+            guard let spaces, let visibleSpaces, !spaces.isEmpty else { return false }
+            return visibleSpaces.isDisjoint(with: spaces)
+        }
+
         /// Whether the window behind `attributes` (and its WindowServer row, if known) is a switch destination.
         static func isSwitchable(windowID: CGWindowID?, attributes: AXWindowAttributes,
                                  record: WindowServerRecord?, bundleIdentifier: String?) -> Bool {

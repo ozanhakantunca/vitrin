@@ -132,6 +132,21 @@ public final class WindowTracker: WindowTracking {
         scheduleChange()
     }
 
+    /// Whether WindowServer shows a window of `pid` that may be open although `windows` doesn't have it: one on
+    /// another Space that Accessibility couldn't reach, or one opened a moment ago. A fresh, non-AX read;
+    /// meant for rare decisions (quitting an app), not for every change.
+    public func windowServerShowsOpenWindow(pid: pid_t) -> Bool {
+        let known = windowIDsByPID[pid] ?? []
+        Tracking.WindowServerSnapshot.shared.invalidate()
+        let records = Tracking.WindowServerSnapshot.shared.records().filter { $0.pid == pid && !known.contains($0.id) }
+        guard !records.isEmpty else { return false }
+        let visibleSpaces = SkyLight.currentSpaces()
+        return records.contains { record in
+            Tracking.Eligibility.mayBeOpenWindow(record, spaces: record.isOnScreen ? nil : SkyLight.spaces(forWindow: record.id),
+                                                 visibleSpaces: visibleSpaces)
+        }
+    }
+
     // MARK: Diagnostics
 
     /// Every tracked window with all fields, in MRU order, plus the current context.
