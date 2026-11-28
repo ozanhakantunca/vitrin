@@ -485,4 +485,52 @@ struct HotkeyMatcherTests {
         var idle = HotkeyMatcher.State()
         #expect(matcher.resynchronize(flags: [], state: &idle) == nil)
     }
+
+    /// Opens with ⌥⇥, confirms, and loses the Tab key-up (the event tap was disabled meanwhile).
+    private func stateWithMissedKeyUp(_ matcher: HotkeyMatcher) -> HotkeyMatcher.State {
+        var state = opened(matcher)
+        state.isSwitcherOpen = false
+        state.openProfileID = nil
+        matcher.close(state: &state)
+        _ = matcher.synchronize(state: &state)
+        return state
+    }
+
+    @Test func aMissedKeyUpDoesNotSwallowTheNextPressOfThatKey() {
+        let matcher = HotkeyMatcher(profiles: [profile()])
+        var state = stateWithMissedKeyUp(matcher)
+        // Sanity: while the key is really held, its repeats stay swallowed.
+        #expect(matcher.handle(.init(type: .keyDown, keyCode: KeyCode.tab, isAutorepeat: true), state: &state)
+            == .init(swallow: true))
+        // A plain Tab later on: the press, its repeats and its release all reach the app.
+        #expect(matcher.handle(.init(type: .keyDown, keyCode: KeyCode.tab), state: &state) == .init(swallow: false))
+        #expect(matcher.handle(.init(type: .keyDown, keyCode: KeyCode.tab, isAutorepeat: true), state: &state)
+            == .init(swallow: false))
+        #expect(matcher.handle(.init(type: .keyUp, keyCode: KeyCode.tab), state: &state) == .init(swallow: false))
+    }
+
+    @Test func aTriggerPressedAfterAMissedKeyUpStillOwnsItsKey() {
+        let matcher = HotkeyMatcher(profiles: [profile()])
+        var state = stateWithMissedKeyUp(matcher)
+        #expect(matcher.handle(.init(type: .keyDown, keyCode: KeyCode.tab, flags: .maskAlternate), state: &state)
+            == .init(swallow: true, event: .open(profileID: "all", reverse: false)))
+        #expect(matcher.handle(.init(type: .keyUp, keyCode: KeyCode.tab, flags: .maskAlternate), state: &state).swallow)
+    }
+
+    @Test func resynchronizeForgetsSwallowedKeysThatAreNoLongerHeld() {
+        let matcher = HotkeyMatcher(profiles: [profile()])
+        var held = stateWithMissedKeyUp(matcher)
+        // Still physically down: nothing changes.
+        _ = matcher.resynchronize(flags: [], isKeyDown: { _ in true }, state: &held)
+        #expect(matcher.handle(.init(type: .keyDown, keyCode: KeyCode.tab, isAutorepeat: true), state: &held)
+            == .init(swallow: true))
+        // Released while the tap was off: its repeats and release are no longer ours.
+        var released = stateWithMissedKeyUp(matcher)
+        var asked: [UInt16] = []
+        _ = matcher.resynchronize(flags: [], isKeyDown: { asked.append($0); return false }, state: &released)
+        #expect(asked == [KeyCode.tab])
+        #expect(matcher.handle(.init(type: .keyDown, keyCode: KeyCode.tab, isAutorepeat: true), state: &released)
+            == .init(swallow: false))
+        #expect(matcher.handle(.init(type: .keyUp, keyCode: KeyCode.tab), state: &released) == .init(swallow: false))
+    }
 }

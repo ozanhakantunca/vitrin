@@ -104,6 +104,9 @@ struct HotkeyMatcher {
             if input.isAutorepeat && state.swallowedKeys.contains(input.keyCode) {
                 return Output(swallow: true)
             }
+            // A fresh press of a key still marked as held: its key-up was lost (event tap disabled).
+            // Forget it, or this press's repeats and release would be swallowed.
+            state.swallowedKeys.remove(input.keyCode)
             // Only opening is suppressed: a switcher that is already open keeps owning its keys.
             guard !isPassthrough(state), let trigger = triggers.first(where: {
                 $0.combo.key.keyCode(isISOKeyboard: isISOKeyboard) == input.keyCode
@@ -142,8 +145,11 @@ struct HotkeyMatcher {
     }
 
     /// Adopts the real modifier state after events may have been lost (event tap disabled).
-    /// A missed release of the hold modifiers yields `.modifiersReleased`; otherwise a no-op.
-    func resynchronize(flags: CGEventFlags, state: inout State) -> HotkeyEvent? {
+    /// A missed release of the hold modifiers yields `.modifiersReleased`. Swallowed keys that
+    /// `isKeyDown` reports as no longer held are released too: their key-up was missed.
+    func resynchronize(flags: CGEventFlags, isKeyDown: (UInt16) -> Bool = { _ in true },
+                       state: inout State) -> HotkeyEvent? {
+        state.swallowedKeys = state.swallowedKeys.filter(isKeyDown)
         state.modifiers = Self.modifiers(from: flags)
         return synchronize(state: &state)
     }

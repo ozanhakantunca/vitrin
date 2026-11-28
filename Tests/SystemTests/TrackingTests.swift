@@ -271,3 +271,42 @@ private func switchable(_ attributes: Attributes, layer: Int? = 0, windowID: CGW
         #expect(!actor.perform(.focus, on: WindowInfo(id: 1, pid: 999_999)))
     }
 }
+
+@Suite struct OpenWindowCheckTests {
+    private func record(width: CGFloat = 800, height: CGFloat = 600, layer: Int = 0, alpha: Double = 1,
+                        onScreen: Bool = false) -> Tracking.WindowServerRecord {
+        Tracking.WindowServerRecord(id: 1, pid: 10, layer: layer, bounds: CGRect(x: 0, y: 0, width: width, height: height),
+                                    alpha: alpha, isOnScreen: onScreen)
+    }
+
+    private func mayBeOpen(_ record: Tracking.WindowServerRecord, spaces: [SpaceID]?, visible: Set<SpaceID>? = [1]) -> Bool {
+        Tracking.Eligibility.mayBeOpenWindow(record, spaces: spaces, visibleSpaces: visible)
+    }
+
+    @Test func aWindowOnAnotherDesktopOrOnScreenMayBeOpen() {
+        // On a desktop that isn't showing: Accessibility may not have reached it.
+        #expect(mayBeOpen(record(), spaces: [2]))
+        // On screen but unknown to the inventory (it opened a moment ago).
+        #expect(mayBeOpen(record(onScreen: true), spaces: [1]))
+        #expect(mayBeOpen(record(onScreen: true), spaces: nil, visible: nil))
+        // With two displays, a window on either showing desktop is not "elsewhere".
+        #expect(!mayBeOpen(record(), spaces: [3], visible: [1, 3]))
+    }
+
+    @Test func leftoversAndHelperSurfacesAreNotOpenWindows() {
+        // Off screen on the showing desktop: minimized, hidden or closed-but-kept.
+        #expect(!mayBeOpen(record(), spaces: [1]))
+        // On every desktop including this one, and not on screen.
+        #expect(!mayBeOpen(record(), spaces: [1, 2]))
+        // Never shown: no desktop at all.
+        #expect(!mayBeOpen(record(), spaces: []))
+        // Not a normal-level, visible-size, visible window.
+        #expect(!mayBeOpen(record(layer: 25), spaces: [2]))
+        #expect(!mayBeOpen(record(layer: 3, onScreen: true), spaces: [1]))
+        #expect(!mayBeOpen(record(width: 40, height: 40, onScreen: true), spaces: [1]))
+        #expect(!mayBeOpen(record(alpha: 0, onScreen: true), spaces: [1]))
+        // Spaces can't be queried: only what is on screen counts.
+        #expect(!mayBeOpen(record(), spaces: nil))
+        #expect(!mayBeOpen(record(), spaces: [2], visible: nil))
+    }
+}

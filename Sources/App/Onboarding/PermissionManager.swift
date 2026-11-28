@@ -3,7 +3,8 @@ import ApplicationServices
 import CoreGraphics
 
 /// Tracks Accessibility (required) and Screen Recording (optional) permissions.
-/// Polls once per second only while the onboarding window is visible or Accessibility (required) is missing.
+/// Polls once per second while the onboarding window is visible or Accessibility (required) is missing, and
+/// slowly afterwards, so that a permission revoked in System Settings while Vitrin runs is noticed.
 @MainActor
 final class PermissionManager: ObservableObject {
     @Published private(set) var accessibilityGranted = false
@@ -16,6 +17,16 @@ final class PermissionManager: ObservableObject {
     }
 
     private var timer: Timer?
+    private var trustObserver: NSObjectProtocol?
+
+    /// Posted system-wide when an app is added to, removed from or toggled in the Accessibility list.
+    private static let trustChangedNotification = Notification.Name("com.apple.accessibility.api")
+
+    /// How often to re-read the permissions: quickly while the user is expected to act on them, slowly once
+    /// everything needed is granted (the notification above usually reports a revocation first).
+    nonisolated static func pollInterval(onboardingVisible: Bool, accessibilityGranted: Bool) -> TimeInterval {
+        onboardingVisible || !accessibilityGranted ? 1 : 5
+    }
 
     static let accessibilityURL = URL(
         string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!
@@ -24,7 +35,21 @@ final class PermissionManager: ObservableObject {
 
     var allGranted: Bool { accessibilityGranted && screenRecordingGranted }
 
-    init() { refresh() }
+    init() {
+        refresh()
+        trustObserver = DistributedNotificationCenter.default().addObserver(
+            forName: Self.trustChangedNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            // The notification can arrive before `AXIsProcessTrusted()` changes its answer.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                MainActor.assumeIsolated { self?.refresh() }
+            }
+        }
+    }
+
+    deinit {
+        if let trustObserver { DistributedNotificationCenter.default().removeObserver(trustObserver) }
+    }
 
     func refresh() {
         let ax = AXIsProcessTrusted()
@@ -64,14 +89,13 @@ final class PermissionManager: ObservableObject {
     }
 
     private func updatePolling() {
-        let shouldPoll = onboardingVisible || !accessibilityGranted
-        if shouldPoll, timer == nil {
-            timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-                Task { @MainActor in self?.refresh() }
-            }
-        } else if !shouldPoll, let t = timer {
-            t.invalidate()
-            timer = nil
+        let interval = Self.pollInterval(onboardingVisible: onboardingVisible, accessibilityGranted: accessibilityGranted)
+        guard timer?.timeInterval != interval else { return }
+        timer?.invalidate()
+        let timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.refresh() }
         }
+        timer.tolerance = interval / 4
+        self.timer = timer
     }
 }

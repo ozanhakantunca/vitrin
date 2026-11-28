@@ -83,7 +83,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.onBackgroundClick = { [weak controller] in controller?.close() }
         switcher = controller
         let quitter = LastWindowQuitter(settings: settings, windows: { tracker.windows },
-                                        isTracking: { tracker.isObservingAccessibility })
+                                        isTracking: { tracker.isObservingAccessibility },
+                                        hasUnseenWindow: { tracker.windowServerShowsOpenWindow(pid: $0) })
         lastWindowQuitter = quitter
         controller.onWindowsChange = { [weak quitter] in quitter?.evaluate() }
         // Only take over the native ⌘Tab once our event tap is live; otherwise the user would be left
@@ -125,12 +126,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         permissionSink = permissions.$accessibilityGranted
             .removeDuplicates()
             .sink { [weak self] granted in
-                guard granted, let self, !self.switcherStarted else { return }
+                guard let self else { return }
+                if !granted {
+                    // Revoked while running: the event tap is dead, so hand ⌘Tab back to macOS.
+                    if self.switcherStarted { self.accessibilityRevoked(controller: controller, takeover: takeover) }
+                    return
+                }
+                guard !self.switcherStarted else { return }
                 self.switcherStarted = controller.start()
                 tracker.refreshAll()
                 if self.switcherStarted { takeover.apply(profiles: self.settingsStore.settings.profiles) }
                 self.applyAppLevel(self.settingsStore.settings)
             }
+    }
+
+    /// Accessibility was taken away in System Settings while the switcher was running. Without it the event
+    /// tap delivers nothing, so the native ⌘Tab is restored and everything stops until it is granted again
+    /// (the permission sink then starts the switcher as at launch).
+    private func accessibilityRevoked(controller: SwitcherController, takeover: HotkeyTakeover) {
+        Log.app.notice("Accessibility permission revoked: stopping the switcher and restoring the native shortcuts")
+        takeover.restoreAll()
+        controller.stop()
+        switcherStarted = false
+        lastWindowQuitter?.evaluate() // tracking stopped: forget every countdown
+        applyAppLevel(settingsStore.settings) // stops the trackpad gesture
+        showOnboarding()
     }
 
     // MARK: - Launch at login

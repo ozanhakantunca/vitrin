@@ -10,6 +10,7 @@ import VitrinCore
         var tracking = true
         var now: TimeInterval = 100
         var quits: [pid_t] = []
+        var unseenWindows: Set<pid_t> = []
         var apps: [pid_t: LastWindowQuitPolicy.RunningApp] = [10: .init(pid: 10, bundleIdentifier: "com.example.ten")]
     }
 
@@ -20,6 +21,7 @@ import VitrinCore
             settings: settings,
             windows: { world.windows },
             isTracking: { world.tracking },
+            hasUnseenWindow: { world.unseenWindows.contains($0) },
             appFacts: { pids in pids.compactMap { world.apps[$0] } },
             quit: { world.quits.append($0) },
             now: { world.now },
@@ -73,5 +75,33 @@ import VitrinCore
         world.now += 10
         quitter.evaluate()
         #expect(world.quits.isEmpty)
+    }
+
+    @Test func aWindowTheInventoryMissesStopsTheQuit() {
+        let world = World()
+        let quitter = make(world)
+        world.windows = [WindowInfo(id: 1, pid: 10)]
+        quitter.evaluate()
+        // The last window on this desktop closes; WindowServer still shows one the tracker couldn't read
+        // (another desktop), or one that opened just before the countdown ended.
+        world.windows = []
+        world.unseenWindows = [10]
+        quitter.evaluate()
+        world.now += LastWindowQuitPolicy.gracePeriod
+        quitter.evaluate()
+        #expect(world.quits.isEmpty)
+        #expect(quitter.scheduledDeadline == nil)
+        // Not retried on the next change either: the app must show a window again first.
+        world.unseenWindows = []
+        world.now += 10
+        quitter.evaluate()
+        #expect(world.quits.isEmpty)
+        world.windows = [WindowInfo(id: 2, pid: 10)]
+        quitter.evaluate()
+        world.windows = []
+        quitter.evaluate()
+        world.now += LastWindowQuitPolicy.gracePeriod
+        quitter.evaluate()
+        #expect(world.quits == [10])
     }
 }

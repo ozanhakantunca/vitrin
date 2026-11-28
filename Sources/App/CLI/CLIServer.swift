@@ -62,6 +62,26 @@ final class CLIServer {
     }
 }
 
+/// What a failed `accept` on the non-blocking listening socket means for the accept loop.
+enum CLIAcceptFailure: Equatable {
+    /// No more pending connections; wait for the read source to fire again.
+    case drained
+    /// This one attempt failed (interrupted, or the client already gave up); try the next connection.
+    case retry
+    /// Accepting can't work right now (out of file descriptors or memory); pause before trying again.
+    case backOff
+
+    static let backOffMicroseconds: useconds_t = 250_000
+
+    init(errno code: Int32) {
+        switch code {
+        case EAGAIN, EWOULDBLOCK: self = .drained
+        case EINTR, ECONNABORTED: self = .retry
+        default: self = .backOff
+        }
+    }
+}
+
 /// Owns the listening socket. Accepting runs on a private queue and each connection on its own
 /// work item, so slow clients never block the main thread or each other beyond the I/O timeouts.
 private final class CLIListener: @unchecked Sendable {
@@ -121,7 +141,17 @@ private final class CLIListener: @unchecked Sendable {
     private func acceptPending(on listenFD: Int32) {
         while true {
             let fd = accept(listenFD, nil, nil)
-            guard fd >= 0 else { return } // EAGAIN: drained
+            guard fd >= 0 else {
+                switch CLIAcceptFailure(errno: errno) {
+                case .drained: return
+                case .retry: continue
+                case .backOff:
+                    // The connection stays pending, so the read source fires again at once: without a
+                    // pause this queue would spin until descriptors are free again.
+                    usleep(CLIAcceptFailure.backOffMicroseconds)
+                    return
+                }
+            }
             CLISocket.prepare(fd)
             guard reserveConnection() else { close(fd); continue }
             connectionQueue.async { self.serve(fd) }

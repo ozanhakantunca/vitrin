@@ -10,27 +10,35 @@ import Foundation
 /// Decides which apps to quit because the user closed their last standard window.
 ///
 /// An app is quit only when all of these hold:
-/// - the feature is on, the app is a regular (Dock) app, not Finder or Vitrin, not terminated, and its
-///   exception does not say `keepRunningWhenLastWindowCloses`;
-/// - it had at least one standard window, and now has none, and has had none for `gracePeriod`
-///   (window → tab swaps, a splash screen replaced by the main window, re-reads after a Space switch);
-/// - it is not hidden (⌘H): the countdown starts over once the app is visible again.
+/// - the feature is on, the app is a regular (Dock) app with a bundle identifier, not Finder or Vitrin, not
+///   terminated, and its exception does not say `keepRunningWhenLastWindowCloses`;
+/// - it had at least one standard window, and now has no tracked window at all, and has had none for
+///   `gracePeriod` (window → tab swaps, a welcome window replaced by the main window, re-reads after a
+///   Space switch);
+/// - it is not hidden (⌘H): the countdown starts over once the app is visible again;
+/// - the caller's last look (`canQuit`) finds no window the tracker may have missed.
 ///
-/// A window counts when the tracker knows it (any Space, minimized and fullscreen included) and it is a
-/// standard window. Floating panels and sheets never reach the tracker; dialogs, open/save panels and
-/// windows that can't be minimized (About, settings) have `isStandardWindow == false` and don't count. Once a window was seen as standard it keeps counting until it closes, because minimized
-/// windows and windows of hidden apps briefly report a dialog subrole.
+/// Only standard windows start the countdown: dialogs, open/save panels and windows that can't be minimized
+/// (About, settings) have `isStandardWindow == false`. While one of those is open the app is not quit,
+/// though; the countdown starts when it closes. Floating panels and sheets never reach the tracker. Once a
+/// window was seen as standard it keeps counting until it closes, because minimized windows and windows of
+/// hidden apps briefly report a dialog subrole.
 public struct LastWindowQuitPolicy: Sendable, Equatable {
     /// How long an app must stay without standard windows before it is quit.
-    public static let gracePeriod: TimeInterval = 1
+    /// Long enough for an app that closes a welcome window before its main window is up (an IDE opening a
+    /// project).
+    public static let gracePeriod: TimeInterval = 3
     /// Apps that are never quit, whatever the settings say.
     public static let alwaysKeptBundleIdentifiers: Set<String> = [
         "com.apple.finder",
         "io.github.ozanhakantunca.vitrin",
     ]
-    /// More apps than this losing their last window at the same moment looks like a tracking glitch
-    /// (sleep/wake, a permission change), not something the user did: none of them is quit.
+    /// More apps than this losing their last window within `simultaneityWindow` of each other looks like a
+    /// tracking glitch (sleep/wake, a permission change), not something the user did: none of them is quit.
     public static let maximumSimultaneousQuits = 2
+    /// How close together countdowns must start to count as "at the same moment". Apps are scanned one by
+    /// one, so a glitch empties them milliseconds apart rather than in one update.
+    public static let simultaneityWindow: TimeInterval = 2
 
     /// What the policy needs to know about one running app.
     public struct RunningApp: Sendable, Equatable {
@@ -68,8 +76,10 @@ public struct LastWindowQuitPolicy: Sendable, Equatable {
         var standardWindowIDs: Set<CGWindowID> = []
         /// The app had a standard window since it started being watched (or since it was last quit).
         var hadStandardWindow = false
-        /// When the app's standard window count reached zero while visible.
+        /// When the app's window count reached zero while visible.
         var zeroSince: TimeInterval?
+        /// `zeroSince` of the current or last countdown, kept after the quit was sent (for the glitch guard).
+        var countdownStart: TimeInterval?
         /// A quit was already sent; don't send another until the app shows a window again.
         var quitRequested = false
     }
@@ -90,17 +100,22 @@ public struct LastWindowQuitPolicy: Sendable, Equatable {
     public static func isEligible(_ app: RunningApp, settings: AppSettings, ownPID: pid_t) -> Bool {
         guard settings.quitAppsWhenLastWindowCloses, app.isRegular, !app.isTerminated,
               app.pid > 0, app.pid != ownPID else { return false }
-        if let bundleID = app.bundleIdentifier {
-            if alwaysKeptBundleIdentifiers.contains(bundleID) { return false }
-            if settings.exception(forBundleIdentifier: bundleID)?.keepRunningWhenLastWindowCloses == true { return false }
-        }
-        return true
+        // Exceptions are keyed by bundle identifier: a process without one (a Python or Java GUI) could never
+        // be given "Keep running", so it is left alone.
+        guard let bundleID = app.bundleIdentifier, !bundleID.isEmpty else { return false }
+        if alwaysKeptBundleIdentifiers.contains(bundleID) { return false }
+        return settings.exception(forBundleIdentifier: bundleID)?.keepRunningWhenLastWindowCloses != true
     }
 
     /// Feeds the current windows (all apps) and the facts of the apps in `runningApps`; returns the apps to
     /// quit now. Apps missing from `runningApps` are forgotten. `now` is a monotonic time in seconds.
+    ///
+    /// `canQuit` is asked once for each app about to be quit: a last look for a window `windows` doesn't
+    /// have (one on another Space the tracker couldn't read, or one that opened a moment ago). An app it
+    /// refuses is not quit until it has shown a standard window again.
     public mutating func update(windows: [WindowInfo], runningApps: [RunningApp], settings: AppSettings,
-                                ownPID: pid_t, now: TimeInterval) -> Outcome {
+                                ownPID: pid_t, now: TimeInterval,
+                                canQuit: (pid_t) -> Bool = { _ in true }) -> Outcome {
         guard settings.quitAppsWhenLastWindowCloses else {
             reset()
             return Outcome()
@@ -120,13 +135,17 @@ public struct LastWindowQuitPolicy: Sendable, Equatable {
             if !state.standardWindowIDs.isEmpty {
                 state.hadStandardWindow = true
                 state.zeroSince = nil
+                state.countdownStart = nil
                 state.quitRequested = false
             } else if state.hadStandardWindow && !state.quitRequested {
-                if app.isHidden {
+                if app.isHidden || !present.isEmpty {
+                    // Hidden, or a dialog / settings window is still open: no countdown until that ends.
                     state.zeroSince = nil
+                    state.countdownStart = nil
                 } else {
                     let since = state.zeroSince ?? now
                     state.zeroSince = since
+                    state.countdownStart = since
                     let deadline = since + Self.gracePeriod
                     if now >= deadline {
                         ready.append(app.pid)
@@ -138,15 +157,32 @@ public struct LastWindowQuitPolicy: Sendable, Equatable {
             next[app.pid] = state
         }
 
-        if ready.count > Self.maximumSimultaneousQuits {
-            // Forget that these apps had windows: they are quit only after showing a window again.
-            for pid in ready { next[pid] = AppState() }
-            ready = []
-        } else {
-            for pid in ready {
-                next[pid]?.quitRequested = true
-                next[pid]?.zeroSince = nil
+        // Glitch guard: too many countdowns that started close together, counting the apps still waiting
+        // and those quit a moment ago. Forget that they had windows: they are quit only after showing a
+        // window again.
+        var glitched: Set<pid_t> = []
+        for pid in ready {
+            guard let start = next[pid]?.countdownStart else { continue }
+            let cluster = next.filter { _, state in
+                state.countdownStart.map { abs($0 - start) <= Self.simultaneityWindow } ?? false
             }
+            if cluster.count > Self.maximumSimultaneousQuits { glitched.formUnion(cluster.keys) }
+        }
+        for pid in glitched where next[pid]?.quitRequested != true { next[pid] = AppState() }
+        ready.removeAll(where: glitched.contains)
+
+        ready = ready.filter { pid in
+            if canQuit(pid) { return true }
+            next[pid] = AppState()
+            return false
+        }
+        for pid in ready {
+            next[pid]?.quitRequested = true
+            next[pid]?.zeroSince = nil
+        }
+        if !glitched.isEmpty {
+            // The forgotten apps' deadlines no longer need a wake-up.
+            nextCheck = next.values.compactMap { $0.zeroSince.map { $0 + Self.gracePeriod } }.min()
         }
         apps = next
         return Outcome(appsToQuit: ready.sorted(), nextCheck: nextCheck)

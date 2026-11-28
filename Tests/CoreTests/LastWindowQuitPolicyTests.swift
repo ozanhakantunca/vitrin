@@ -103,14 +103,72 @@ import Testing
         #expect(Self.idle(outcomes))
     }
 
-    @Test func dialogsDontKeepAnAppAlive() {
+    @Test func nonStandardWindowsKeepAnAppAliveWhileOpen() {
+        // The last standard window closes while Settings (or a mini player, an open panel) is still up.
         var policy = LastWindowQuitPolicy()
         let outcomes = run(&policy, [
             (0, [window(1), window(2, standard: false)], [app()]),
             (1, [window(2, standard: false)], [app()]),
             (1 + grace, [window(2, standard: false)], [app()]),
+            (20, [window(2, standard: false)], [app()]),
+            (21, [], [app()]),                 // it closes too: the countdown starts now
+            (21 + grace / 2, [], [app()]),
+            (21 + grace, [], [app()]),
         ])
-        #expect(outcomes.map(\.appsToQuit) == [[], [], [10]])
+        #expect(outcomes.map(\.appsToQuit) == [[], [], [], [], [], [], [10]])
+        #expect(outcomes[1].nextCheck == nil && outcomes[3].nextCheck == nil)
+        #expect(outcomes[4].nextCheck == 21 + grace)
+    }
+
+    @Test func aNonStandardWindowOpeningDuringTheCountdownCancelsIt() {
+        var policy = LastWindowQuitPolicy()
+        let outcomes = run(&policy, [
+            (0, [window(1)], [app()]),
+            (1, [], [app()]),
+            (1 + grace / 2, [window(2, standard: false)], [app()]),
+            (1 + grace, [window(2, standard: false)], [app()]),
+        ])
+        #expect(Self.noQuits(outcomes))
+        #expect(outcomes[2].nextCheck == nil)
+    }
+
+    @Test func theGracePeriodCoversASlowWelcomeToMainWindowSwap() {
+        // An IDE closes its welcome window and takes a couple of seconds to bring up the project window.
+        #expect(grace >= 3)
+        var policy = LastWindowQuitPolicy()
+        let outcomes = run(&policy, [
+            (0, [window(1)], [app()]),
+            (1, [], [app()]),
+            (3.5, [], [app()]),
+            (3.6, [window(2)], [app()]),
+            (10, [window(2)], [app()]),
+        ])
+        #expect(Self.noQuits(outcomes))
+    }
+
+    // MARK: The caller's last look
+
+    @Test func anAppTheCallerVetoesIsNotQuitUntilItShowsAWindowAgain() {
+        var policy = LastWindowQuitPolicy()
+        var asked: [pid_t] = []
+        func step(_ now: TimeInterval, _ windows: [WindowInfo], veto: Bool) -> LastWindowQuitPolicy.Outcome {
+            policy.update(windows: windows, runningApps: [app()], settings: enabled, ownPID: ownPID, now: now,
+                          canQuit: { asked.append($0); return !veto })
+        }
+        #expect(step(0, [window(1)], veto: true).appsToQuit.isEmpty)
+        #expect(step(1, [], veto: true).appsToQuit.isEmpty)
+        #expect(asked.isEmpty) // only asked when the app is about to be quit
+        // WindowServer still shows a window of the app (another desktop, or just opened): no quit…
+        let vetoed = step(1 + grace, [], veto: true)
+        #expect(vetoed.appsToQuit.isEmpty && vetoed.nextCheck == nil)
+        #expect(asked == [10])
+        // …and no retry while nothing changes, even once the veto is gone.
+        #expect(step(50, [], veto: false) == LastWindowQuitPolicy.Outcome())
+        // After a standard window was seen again, the usual rule applies.
+        _ = step(60, [window(2)], veto: false)
+        _ = step(61, [], veto: false)
+        #expect(step(61 + grace, [], veto: false).appsToQuit == [10])
+        #expect(asked == [10, 10])
     }
 
     @Test func minimizedFullscreenAndOtherSpaceWindowsCount() {
@@ -161,6 +219,9 @@ import Testing
             (app(bundle: finder), enabled),
             (app(bundle: vitrin), enabled),
             (app(ownPID), enabled),
+            // No bundle identifier (a Python or Java GUI): it could not be given a "Keep running" exception.
+            (App(pid: 10, bundleIdentifier: nil), enabled),
+            (App(pid: 10, bundleIdentifier: ""), enabled),
             (app(), AppSettings()),                      // feature off (the default)
             (app(bundle: "com.example.keep"), {
                 var settings = enabled
@@ -249,5 +310,40 @@ import Testing
             (1 + grace, [], [app(10), app(20)]),
         ])
         #expect(two.last?.appsToQuit == [10, 20])
+    }
+
+    @Test func aGlitchThatEmptiesAppsMillisecondsApartIsStillCaught() {
+        // Apps are scanned one by one, so their countdowns start (and end) in separate updates.
+        var policy = LastWindowQuitPolicy()
+        let apps = [app(10), app(20), app(30)]
+        let all = [window(1, pid: 10), window(2, pid: 20), window(3, pid: 30)]
+        let outcomes = run(&policy, [
+            (0, all, apps),
+            (1.00, [all[1], all[2]], apps),
+            (1.01, [all[2]], apps),
+            (1.02, [], apps),
+            (1.00 + grace, [], apps),   // the first countdown ends: all three are forgotten
+            (1.01 + grace, [], apps),
+            (1.02 + grace, [], apps),
+            (20, [], apps),
+        ])
+        #expect(Self.noQuits(outcomes))
+        #expect(outcomes[4].nextCheck == nil)
+    }
+
+    @Test func appsClosedWellApartAreNotAGlitch() {
+        var policy = LastWindowQuitPolicy()
+        let apps = [app(10), app(20), app(30)]
+        let spacing = LastWindowQuitPolicy.simultaneityWindow + 0.5
+        var steps: [(TimeInterval, [WindowInfo], [App])] = [
+            (0, [window(1, pid: 10), window(2, pid: 20), window(3, pid: 30)], apps),
+            (1, [window(2, pid: 20), window(3, pid: 30)], apps),
+            (1 + spacing, [window(3, pid: 30)], apps),
+            (1 + 2 * spacing, [], apps),
+        ]
+        // Quits that were sent are answered: the apps leave.
+        steps.append((1 + 2 * spacing + grace, [], apps))
+        let outcomes = run(&policy, steps)
+        #expect(Set(outcomes.flatMap(\.appsToQuit)) == [10, 20, 30])
     }
 }

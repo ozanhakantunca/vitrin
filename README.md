@@ -103,10 +103,12 @@ On macOS, closing an app's last window leaves the app running in the Dock. Turn 
 → Quit apps when their last window closes** to quit it instead, as Windows does. Vitrin quits the app
 the way ⌘Q does, so unsaved changes are still asked about. Minimizing, hiding (⌘H), fullscreen and
 switching desktops don't count, and windows on other desktops still keep an app open. Vitrin also
-waits about a second before quitting an app, so a window that reopens right away keeps the app
-running. Dialogs, open and save panels, and windows that can't be minimized (About, most Settings
-windows) don't count. It never quits an app that had no window open to begin with, Finder, or
-menu-bar-only apps.
+waits about three seconds before quitting an app, so a window that reopens right away (an editor going
+from its welcome window to a project) keeps the app running. Dialogs, open and save panels, and windows
+that can't be minimized (About, most Settings windows) don't start the countdown, but while one of them
+is open the app is not quit. It never quits an app that had no window open to begin with, Finder,
+menu-bar-only apps, or programs without a bundle identifier (some Python and Java apps). When Vitrin
+can't be sure an app has no window left on another desktop, it leaves the app running.
 To keep a particular app running, give it a **Keep running** exception (see
 [App exceptions](#app-exceptions)).
 

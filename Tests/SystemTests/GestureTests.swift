@@ -512,6 +512,41 @@ private struct Driver {
     }
 }
 
+extension GestureFrameSinkTests {
+    @Test func cancellingAnOpenGestureDeliversCancel() {
+        var state = activeState()
+        _ = GestureFrameSink.consume(summary(1, 1.00, 3, 0.2), into: &state)
+        _ = GestureFrameSink.consume(summary(1, 1.01, 3, 0.3), into: &state) // open
+        state.pending.removeAll()
+        state.drainScheduled = false
+        #expect(state.machine.phase == .open)
+        // Device re-enumeration: the old device never reports the lift.
+        #expect(GestureFrameSink.cancel(&state))
+        #expect(state.pending == [.cancel])
+        #expect(state.machine.phase == .idle && state.device == 0)
+        // Once is enough.
+        #expect(!GestureFrameSink.cancel(&state))
+        #expect(state.pending == [.cancel])
+    }
+
+    @Test func cancelFollowsAnUndeliveredOpenInOneDrain() {
+        var state = activeState()
+        _ = GestureFrameSink.consume(summary(1, 1.00, 3, 0.2), into: &state)
+        #expect(GestureFrameSink.consume(summary(1, 1.01, 3, 0.3), into: &state))
+        #expect(!GestureFrameSink.cancel(&state)) // the drain for `open` is already scheduled
+        #expect(state.pending == [.open(reverse: false), .cancel])
+    }
+
+    @Test func cancellingAGestureThatNeverOpenedIsSilent() {
+        var state = activeState()
+        #expect(!GestureFrameSink.cancel(&state)) // idle
+        _ = GestureFrameSink.consume(summary(1, 1.00, 3, 0.2), into: &state)
+        #expect(state.machine.phase == .tracking)
+        #expect(!GestureFrameSink.cancel(&state))
+        #expect(state.pending.isEmpty && state.machine.phase == .idle)
+    }
+}
+
 @Suite @MainActor struct TrackpadGestureRecognizerTests {
     /// Construction and stop are side-effect free; `start()` is never called (it would start real devices).
     @Test func idleRecognizer() {

@@ -17,6 +17,9 @@ final class LastWindowQuitter {
     /// `false` while the tracker isn't observing windows: its empty inventory must not look like closed windows.
     private let isTracking: @MainActor () -> Bool
     private let appFacts: AppFacts
+    /// A last look, just before quitting `pid`, for a window the tracker's inventory doesn't have: one on
+    /// another desktop that it couldn't read, or one that opened a moment ago. `true` = don't quit.
+    private let hasUnseenWindow: @MainActor (pid_t) -> Bool
     private let quit: @MainActor (pid_t) -> Void
     private let now: () -> TimeInterval
     private let ownPID: pid_t
@@ -27,6 +30,7 @@ final class LastWindowQuitter {
         settings: AppSettings,
         windows: @escaping @MainActor () -> [WindowInfo],
         isTracking: @escaping @MainActor () -> Bool,
+        hasUnseenWindow: @escaping @MainActor (pid_t) -> Bool = { _ in false },
         appFacts: @escaping AppFacts = LastWindowQuitter.runningAppFacts,
         quit: @escaping @MainActor (pid_t) -> Void = LastWindowQuitter.terminate,
         now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
@@ -35,6 +39,7 @@ final class LastWindowQuitter {
         self.settings = settings
         self.windows = windows
         self.isTracking = isTracking
+        self.hasUnseenWindow = hasUnseenWindow
         self.appFacts = appFacts
         self.quit = quit
         self.now = now
@@ -55,8 +60,10 @@ final class LastWindowQuitter {
         }
         let windows = windows()
         let pids = policy.watchedPIDs.union(windows.map(\.pid))
+        let hasUnseenWindow = hasUnseenWindow
         let outcome = policy.update(windows: windows, runningApps: appFacts(pids), settings: settings,
-                                    ownPID: ownPID, now: now())
+                                    ownPID: ownPID, now: now(),
+                                    canQuit: { pid in MainActor.assumeIsolated { !hasUnseenWindow(pid) } })
         for pid in outcome.appsToQuit { quit(pid) }
         schedule(at: outcome.nextCheck)
     }
