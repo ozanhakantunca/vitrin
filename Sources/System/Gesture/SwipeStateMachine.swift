@@ -13,6 +13,9 @@ public enum GestureEvent: Sendable, Hashable {
     case previous
     /// The fingers lifted after an `open` (commit the selection).
     case end
+    /// The gesture was dropped after an `open` without the fingers lifting (the trackpad was restarted):
+    /// close the switcher without switching.
+    case cancel
 }
 
 /// One multitouch frame, reduced to what the recognizer needs. Built without allocation on the

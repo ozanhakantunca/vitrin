@@ -87,7 +87,8 @@ public final class TrackpadGestureRecognizer {
     public func rescanDevices() {
         guard isRunning else { return }
         session = nil
-        GestureFrameSink.shared.resetGesture()
+        // The restarted devices never report the old gesture's lift: an open one is cancelled instead.
+        GestureFrameSink.shared.cancelGesture()
         startDevices()
     }
 
@@ -189,11 +190,28 @@ final class GestureFrameSink: @unchecked Sendable {
         }
     }
 
-    /// Drops the gesture in progress without emitting events (device re-enumeration).
-    func resetGesture() {
-        lock.withLock { state in
-            state.machine.reset()
-            state.device = 0
+    /// Drops the gesture in progress (device re-enumeration). If it had opened the switcher, `.cancel` is
+    /// delivered, since no frame will ever report the fingers lifting.
+    func cancelGesture() {
+        let scheduleDrain = lock.withLock { state in Self.cancel(&state) }
+        if scheduleDrain { self.scheduleDrain() }
+    }
+
+    /// Resets the machine. Returns true if the caller must schedule a main-queue drain.
+    static func cancel(_ state: inout State) -> Bool {
+        let wasOpen = state.machine.phase == .open
+        state.machine.reset()
+        state.device = 0
+        guard wasOpen, state.accepting else { return false }
+        state.pending.append(.cancel)
+        guard !state.drainScheduled else { return false }
+        state.drainScheduled = true
+        return true
+    }
+
+    private func scheduleDrain() {
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated { TrackpadGestureRecognizer.drain() }
         }
     }
 
@@ -202,11 +220,7 @@ final class GestureFrameSink: @unchecked Sendable {
         let scheduleDrain = lock.withLock { state -> Bool in
             Self.consume(summary, into: &state)
         }
-        if scheduleDrain {
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated { TrackpadGestureRecognizer.drain() }
-            }
-        }
+        if scheduleDrain { self.scheduleDrain() }
     }
 
     /// Runs one frame through the machine. Returns true if the caller must schedule a main-queue drain.

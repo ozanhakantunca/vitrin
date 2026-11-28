@@ -187,6 +187,18 @@ private final class FakeThumbnails: ThumbnailProviding, @unchecked Sendable {
     #expect(panel.isVisible)
 }
 
+@MainActor @Test func cancelledGestureClosesItsPanelWithoutSwitching() {
+    guard NSScreen.main != nil else { return }
+    let (c, _, actor, _, panel) = fixture(4)
+    c.handleGesture(.open(reverse: false))
+    c.handleGesture(.next)
+    c.handleGesture(.cancel) // the trackpad was restarted mid-gesture: no lift will ever arrive
+    #expect(!panel.isVisible && !c.isOpen && !c.openedByGesture && actor.actions.isEmpty)
+    c.handle(.open(profileID: "all-windows", reverse: false))
+    c.handleGesture(.cancel) // keyboard session: not the gesture's to close
+    #expect(panel.isVisible)
+}
+
 @MainActor @Test func quickTapSwitchesWithoutLeavingAPanel() {
     guard NSScreen.main != nil else { return }
     let (c, _, actor, h, p) = fixture(3)

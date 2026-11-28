@@ -46,6 +46,7 @@ final class SwitcherController {
         case .next: if isOpen { move(by: 1) }
         case .previous: if isOpen { move(by: -1) }
         case .end: if openedByGesture { commit() }
+        case .cancel: if openedByGesture { close() }
         }
     }
 
