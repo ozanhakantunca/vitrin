@@ -195,6 +195,21 @@ private final class FakeThumbnails: ThumbnailProviding, @unchecked Sendable {
     #expect(!c.isOpen && !p.isVisible && !h.isSwitcherOpen)
     #expect(actor.actions.count == 1 && actor.actions.first?.0 == .focus && actor.actions.first?.1.id == 2)
 }
+@MainActor @Test func scriptedOpenStaysOpenWithTheRealHotkeyManager() {
+    guard NSScreen.main != nil else { return }
+    // The real manager (never started: no event tap) sees no held modifiers, as when `vitrin show` runs.
+    let (_, tracker, actor, _, panel) = fixture(3)
+    let hotkeys = HotkeyManager()
+    hotkeys.update(profiles: AppSettings.defaults.activeProfiles) // what `start` does, minus the tap
+    let c = SwitcherController(settings: .defaults, tracker: tracker, actor: actor, hotkeys: hotkeys,
+                               thumbnails: FakeThumbnails(), panel: panel)
+    c.open(profileID: "all-windows", reverse: false) // hotkey path: an already released trigger is a quick tap
+    #expect(!c.isOpen && actor.actions.count == 1)
+    c.openFromScript(profileID: "all-windows") // CLI path: the panel must stay up
+    #expect(c.isOpen && panel.isVisible && actor.actions.count == 1)
+    c.handle(.confirm)
+    #expect(!c.isOpen && actor.actions.count == 2)
+}
 @MainActor @Test func gestureSessionSurvivesModifierRelease() {
     guard NSScreen.main != nil else { return }
     let (c, _, actor, h, p) = fixture(3)

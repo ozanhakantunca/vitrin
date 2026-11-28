@@ -550,8 +550,8 @@ extension SwitcherController {
         loadThumbnails()
     }
 
-    /// Debug only: opens a real session that ignores modifier release (no keys are held when it is
-    /// opened from a script), so it stays open until `confirm` / `cancel`.
+    /// `vitrin show` and debug commands: opens a real session that ignores modifier release (no keys are
+    /// held when it is opened from a script), so it stays open until `confirm` / `cancel` / a click.
     func openFromScript(profileID: String) {
         guard !isOpen else { return }
         openedByGesture = true // set first: opening can deliver modifiersReleased synchronously

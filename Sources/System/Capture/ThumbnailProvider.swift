@@ -36,9 +36,16 @@ internal struct ThumbnailLRU<Key: Hashable, Value> {
 }
 
 public final class ThumbnailProvider: ThumbnailProviding, @unchecked Sendable {
+    private struct PendingKey: Hashable {
+        var id: CGWindowID
+        var width: Int
+        var height: Int
+    }
     private struct State {
         var cache = ThumbnailLRU<CGWindowID, (CGImage, Date)>(capacity: 200)
-        var pending: [CGWindowID: Task<CGImage?, Never>] = [:]
+        /// In-flight captures, shared by callers that want the same window at the same size. The size is
+        /// part of the key so a full-size preview never receives a small grid thumbnail.
+        var pending: [PendingKey: Task<CGImage?, Never>] = [:]
         var content: SCShareableContent?
         var contentDate = Date.distantPast
         /// In-flight `SCShareableContent` fetch shared by concurrent captures.
@@ -55,10 +62,12 @@ public final class ThumbnailProvider: ThumbnailProviding, @unchecked Sendable {
     public func removeAll() { state.withLock { $0.cache.removeAll() } }
     public func thumbnail(for windowID: CGWindowID, maxPixelSize: CGSize) async -> CGImage? {
         guard isAvailable else { return nil }
+        func pixels(_ value: CGFloat) -> Int { value.isFinite ? Int(min(max(value, 0), 1_000_000).rounded()) : 0 }
+        let key = PendingKey(id: windowID, width: pixels(maxPixelSize.width), height: pixels(maxPixelSize.height))
         let task = state.withLock { state -> Task<CGImage?, Never> in
-            if let task = state.pending[windowID] { return task }
-            let task = Task { [self] in await capture(windowID, maxPixelSize) }
-            state.pending[windowID] = task
+            if let task = state.pending[key] { return task }
+            let task = Task { [self] in await capture(key, maxPixelSize) }
+            state.pending[key] = task
             return task
         }
         return await task.value
@@ -83,8 +92,9 @@ public final class ThumbnailProvider: ThumbnailProviding, @unchecked Sendable {
         }
         return await fetch.value
     }
-    private func capture(_ id: CGWindowID, _ size: CGSize) async -> CGImage? {
-        defer { _ = state.withLock { $0.pending.removeValue(forKey: id) } }
+    private func capture(_ key: PendingKey, _ size: CGSize) async -> CGImage? {
+        let id = key.id
+        defer { _ = state.withLock { $0.pending.removeValue(forKey: key) } }
         do {
             let content = await shareableContent(containing: id)
             guard let window = content?.windows.first(where: { $0.windowID == id }) else {

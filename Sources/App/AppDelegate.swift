@@ -183,7 +183,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let profiles = self.settingsStore.settings.activeProfiles
                 let profile = requestedID.flatMap { id in profiles.first { $0.id == id } } ?? profiles.first
                 guard let profile else { return false }
-                controller.open(profileID: profile.id, reverse: false)
+                // No modifier is held when the CLI opens the switcher: a plain `open` would see the
+                // trigger as already released and focus the next window instead of showing the panel.
+                controller.openFromScript(profileID: profile.id)
                 return controller.isOpen
             }
         )
