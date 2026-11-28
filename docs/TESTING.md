@@ -31,10 +31,14 @@ Grant Accessibility and Screen Recording before testing. Each step below include
 
 ## Quit apps when their last window closes
 Turn on Settings → General → Quit apps when their last window closes. Use TextEdit (or another Dock app) unless noted.
-- Open two windows and close both with the red button or ⌘W; about a second after the last one closes, the app quits. Closing only the first one keeps it running.
+- Open two windows and close both with the red button or ⌘W; about three seconds after the last one closes, the app quits. Closing only the first one keeps it running.
 - Type in a document and close it, choosing Cancel in the save prompt; the window stays and the app keeps running. Close it again and choose Don't Save; the app quits.
 - With one window: minimize it, hide the app (⌘H), make the window fullscreen, and switch desktops; the app keeps running each time. Move the window to another desktop, then close a second window on the current desktop; the app keeps running.
 - Launch an app that starts without a window, or with only an open panel (TextEdit with iCloud Drive: press Cancel); the app keeps running. Close a window that can't be minimized, such as About or most Settings windows, while no document window is open; the app keeps running.
+- Open a document window and the app's Settings window (or an open panel), then close the document window; the app keeps running. Close the Settings window too; about three seconds later the app quits.
+- Close the last window and open a new one within three seconds (⌘N); the app keeps running.
+- Close the last windows of three apps within two seconds; none of them quits (treated as a tracking glitch). Open and close a window in one of them; it quits.
+- Run a GUI program without a bundle identifier (`python3 -m tkinter`) and close its window; it is not quit by Vitrin.
 - `swift scripts/vitrin-debug.swift dump` lists `standard=true` for the windows that count (minimized windows may show `standard=false` but still count).
 - Close a Finder window, and the window of a menu-bar app; both keep running.
 - In Safari, close the second-to-last tab of a window, and switch tabs; Safari keeps running. Close the last window; Safari quits.
@@ -57,3 +61,8 @@ Turn on Settings → General → Quit apps when their last window closes. Use Te
 ## Performance
 - Open many windows and type rapidly; filtering and navigation remain responsive.
 - Enable debug commands with `defaults write io.github.ozanhakantunca.vitrin debugCommands -bool true`. Run `swift scripts/vitrin-debug.swift open all-windows`, or substitute `next`, `previous`, `confirm`, `cancel`, `demo 12`, or `dump`; each command performs its named action. Dump writes `$(getconf DARWIN_USER_TEMP_DIR)vitrin-dump.txt`. Any local process can send these commands while they are enabled, so turn them off afterwards: `defaults delete io.github.ozanhakantunca.vitrin debugCommands`, then restart Vitrin.
+
+## Review fixes (permissions, input, gesture)
+- With ⌘Tab as a trigger, remove Vitrin from System Settings → Privacy & Security → Accessibility while it runs: within a few seconds the native ⌘Tab works again and the permissions window appears. Grant it again; Vitrin's ⌘Tab is back without a relaunch.
+- Open the switcher with a three-finger swipe and, with the fingers still down, connect or disconnect a Magic Trackpad (or wake an external one); the panel closes within about a second without switching windows.
+- With the full-size preview on, walk through many large windows several times; Vitrin's memory in Activity Monitor stays in the hundreds of megabytes.
