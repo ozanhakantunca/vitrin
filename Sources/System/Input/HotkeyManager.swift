@@ -151,7 +151,11 @@ public final class HotkeyManager: HotkeyHandling {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             if let eventTap { CGEvent.tapEnable(tap: eventTap, enable: true) }
             // Events were lost while the tap was off: a modifier release may have been missed.
-            deliver(matcher.resynchronize(flags: CGEventSource.flagsState(.combinedSessionState), state: &state))
+            deliver(matcher.resynchronize(
+                flags: CGEventSource.flagsState(.combinedSessionState),
+                isKeyDown: { CGEventSource.keyState(.combinedSessionState, key: CGKeyCode($0)) },
+                state: &state
+            ))
             return Unmanaged.passUnretained(event)
         }
         let inputType: HotkeyMatcher.EventType
