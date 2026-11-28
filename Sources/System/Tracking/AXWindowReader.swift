@@ -68,7 +68,12 @@ extension Tracking {
             attributes.isMain = (value(7) as? NSNumber)?.boolValue
             if attributes.subrole == (kAXStandardWindowSubrole as String), attributes.isMinimized != true,
                attributes.isFullscreen != true {
-                attributes.canMinimize = value(8).flatMap(asElement).map(isEnabled) ?? false
+                // No minimize button: can't be minimized. A button whose state couldn't be read stays unknown.
+                if let button = value(8).flatMap(asElement) {
+                    attributes.canMinimize = isEnabled(button)
+                } else {
+                    attributes.canMinimize = false
+                }
             }
             // Every attribute failing usually means the element died between listing and reading.
             if attributes.role == nil && attributes.subrole == nil && attributes.size == nil {
@@ -97,11 +102,13 @@ extension Tracking {
             return .value((windows, focused))
         }
 
-        /// `kAXEnabled` of a button (one more round-trip); unknown counts as disabled.
-        private static func isEnabled(_ button: AXUIElement) -> Bool {
+        /// `kAXEnabled` of a button (one more round-trip). `nil` when the app didn't answer (timeout, busy,
+        /// error): that is "unknown", not "disabled" — a window must not stop counting as a standard window
+        /// (and its app be quit by "quit when the last window closes") because one read failed.
+        private static func isEnabled(_ button: AXUIElement) -> Bool? {
             var value: CFTypeRef?
-            guard AXUIElementCopyAttributeValue(button, kAXEnabledAttribute as CFString, &value) == .success else { return false }
-            return (value as? NSNumber)?.boolValue ?? false
+            guard AXUIElementCopyAttributeValue(button, kAXEnabledAttribute as CFString, &value) == .success else { return nil }
+            return (value as? NSNumber)?.boolValue
         }
 
         static func focusedWindow(_ app: AXUIElement) -> AXRead<AXUIElement?> {

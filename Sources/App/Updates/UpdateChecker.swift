@@ -47,7 +47,10 @@ final class UpdateChecker: ObservableObject {
     }
 
     /// Checks ~10 s after launch, then every 24 h. Calling with `false` stops checking.
+    /// Calling with `true` while already checking keeps the running schedule (this is called on every
+    /// settings change, which must not trigger a new check each time).
     func startPeriodicChecks(enabled: Bool) {
+        guard enabled != (task != nil) else { return }
         task?.cancel()
         task = nil
         guard enabled else { return }

@@ -11,6 +11,15 @@ All notable changes to this project are documented here. The format follows [Kee
   and apps that never opened a window are left alone. A per-app "Keep running" exception opts an app
   out. Off by default; existing config files load unchanged.
 
+### Fixed
+- `vitrin show` now opens the switcher and leaves it open. It used to switch straight to the previous
+  window and report "switcher could not open", because no shortcut key is held when the command runs.
+- "Quit apps when their last window closes" no longer stops counting a window when the app was too busy
+  to answer one question about it, which could quit an app that still had a window open.
+- Vitrin no longer contacts GitHub for an update check ten seconds after every settings change; the
+  check runs after launch and then once a day.
+- The full-size window preview could show a blurry, enlarged thumbnail for the first selected window.
+
 ## [0.2.1] - 2026-11-24
 
 ### Security
