@@ -17,22 +17,54 @@ internal enum ThumbnailMath {
     }
 }
 
+/// Least-recently-used cache bounded by entry count and, optionally, by the summed `cost` of its entries
+/// (the newest entry always stays, whatever it costs).
 internal struct ThumbnailLRU<Key: Hashable, Value> {
     let capacity: Int
-    private var values: [Key: Value] = [:]
+    let costLimit: Int?
+    private var values: [Key: (value: Value, cost: Int)] = [:]
     private var order: [Key] = []
-    init(capacity: Int) { self.capacity = max(0, capacity) }
+    private(set) var totalCost = 0
+    init(capacity: Int, costLimit: Int? = nil) { self.capacity = max(0, capacity); self.costLimit = costLimit }
+    var count: Int { values.count }
     mutating func get(_ key: Key) -> Value? {
-        guard let value = values[key] else { return nil }
+        guard let entry = values[key] else { return nil }
         order.removeAll { $0 == key }; order.append(key)
-        return value
+        return entry.value
     }
-    mutating func set(_ key: Key, _ value: Value) {
-        order.removeAll { $0 == key }; values[key] = value; order.append(key)
-        while order.count > capacity { values.removeValue(forKey: order.removeFirst()) }
+    mutating func set(_ key: Key, _ value: Value, cost: Int = 0) {
+        remove(key)
+        values[key] = (value, cost); order.append(key); totalCost += cost
+        while order.count > capacity || (order.count > 1 && totalCost > (costLimit ?? .max)) { remove(order[0]) }
     }
-    mutating func remove(_ key: Key) { values.removeValue(forKey: key); order.removeAll { $0 == key } }
-    mutating func removeAll() { values.removeAll(); order.removeAll() }
+    mutating func remove(_ key: Key) {
+        if let entry = values.removeValue(forKey: key) { totalCost -= entry.cost }
+        order.removeAll { $0 == key }
+    }
+    mutating func removeAll() { values.removeAll(); order.removeAll(); totalCost = 0 }
+}
+
+/// Captured window images: many small switcher thumbnails, and only a few full-size previews (a Retina
+/// window is tens of megabytes; 200 of those would be gigabytes).
+internal struct ThumbnailCache<Image> {
+    /// Images with more pixels than this are previews (a switcher cell is far smaller).
+    static var previewPixelThreshold: Int { 1_000_000 }
+    var thumbnails = ThumbnailLRU<CGWindowID, Image>(capacity: 200, costLimit: 256 << 20)
+    var previews = ThumbnailLRU<CGWindowID, Image>(capacity: 4, costLimit: 256 << 20)
+
+    /// The window's preview if one is cached (it is sharper), else its thumbnail.
+    mutating func get(_ id: CGWindowID) -> Image? { previews.get(id) ?? thumbnails.get(id) }
+    mutating func set(_ id: CGWindowID, _ image: Image, pixelWidth: Int, pixelHeight: Int) {
+        let pixels = max(0, pixelWidth) * max(0, pixelHeight)
+        if pixels > Self.previewPixelThreshold {
+            previews.set(id, image, cost: pixels * 4)
+        } else {
+            previews.remove(id) // older than this capture
+            thumbnails.set(id, image, cost: pixels * 4)
+        }
+    }
+    mutating func remove(_ id: CGWindowID) { thumbnails.remove(id); previews.remove(id) }
+    mutating func removeAll() { thumbnails.removeAll(); previews.removeAll() }
 }
 
 public final class ThumbnailProvider: ThumbnailProviding, @unchecked Sendable {
@@ -42,7 +74,7 @@ public final class ThumbnailProvider: ThumbnailProviding, @unchecked Sendable {
         var height: Int
     }
     private struct State {
-        var cache = ThumbnailLRU<CGWindowID, (CGImage, Date)>(capacity: 200)
+        var cache = ThumbnailCache<CGImage>()
         /// In-flight captures, shared by callers that want the same window at the same size. The size is
         /// part of the key so a full-size preview never receives a small grid thumbnail.
         var pending: [PendingKey: Task<CGImage?, Never>] = [:]
@@ -56,7 +88,7 @@ public final class ThumbnailProvider: ThumbnailProviding, @unchecked Sendable {
     public var isAvailable: Bool { CGPreflightScreenCaptureAccess() }
     public func cachedThumbnail(for windowID: CGWindowID) -> CGImage? {
         guard isAvailable else { return nil }
-        return state.withLock { $0.cache.get(windowID)?.0 }
+        return state.withLock { $0.cache.get(windowID) }
     }
     public func invalidate(windowID: CGWindowID) { state.withLock { $0.cache.remove(windowID) } }
     public func removeAll() { state.withLock { $0.cache.removeAll() } }
@@ -98,7 +130,7 @@ public final class ThumbnailProvider: ThumbnailProviding, @unchecked Sendable {
         do {
             let content = await shareableContent(containing: id)
             guard let window = content?.windows.first(where: { $0.windowID == id }) else {
-                return state.withLock { $0.cache.get(id)?.0 }
+                return state.withLock { $0.cache.get(id) }
             }
             let filter = SCContentFilter(desktopIndependentWindow: window)
             let config = SCStreamConfiguration()
@@ -113,9 +145,12 @@ public final class ThumbnailProvider: ThumbnailProviding, @unchecked Sendable {
             } else {
                 image = await OneFrame.capture(filter: filter, configuration: config)
             }
-            if let image { state.withLock { $0.cache.set(id, (image, Date())) }; return image }
+            if let image {
+                state.withLock { $0.cache.set(id, image, pixelWidth: image.width, pixelHeight: image.height) }
+                return image
+            }
         } catch { }
-        return state.withLock { $0.cache.get(id)?.0 }
+        return state.withLock { $0.cache.get(id) }
     }
 }
 
