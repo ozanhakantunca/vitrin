@@ -52,6 +52,10 @@ Turn on Settings → General → Quit apps when their last window closes. Use Te
 ## Config file live reload
 - Edit `~/.config/vitrin/config.json` externally; valid changes appear without restarting. Invalid JSON reports an error and the last usable settings remain active.
 
+## Menu-bar (accessory) apps
+- Launch an app that lives only in the menu bar (`LSUIElement`) and opens a window, without clicking it; the window appears in the switcher within a second.
+- Quit that app, or kill it with `kill -9 <pid>`; its windows leave the switcher within a second or two, without restarting Vitrin.
+
 ## Multi-display
 - Open windows on multiple displays and invoke the switcher; windows are listed and selecting one focuses it on its display.
 

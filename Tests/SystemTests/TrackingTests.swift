@@ -102,6 +102,30 @@ private func switchable(_ attributes: Attributes, layer: Int? = 0, windowID: CGW
     }
 }
 
+@Suite struct TrackingLivenessTests {
+    let stale = Tracking.Liveness.stalePIDs
+
+    @Test func processesThatAreNoLongerRunningAreStale() {
+        // A menu-bar app (no terminate notification) quit: its pid is gone from `runningApplications`.
+        #expect(stale([10, 20, 30], [(pid: 10, isTerminated: false), (pid: 30, isTerminated: false)]) == [20])
+        // Several dead instances of the same app, all left behind.
+        #expect(stale([41, 42, 43, 50], [(pid: 50, isTerminated: false)]) == [41, 42, 43])
+    }
+
+    @Test func listedButTerminatedIsStale() {
+        // `runningApplications` can still list a process that already exited.
+        #expect(stale([10, 20], [(pid: 10, isTerminated: true), (pid: 20, isTerminated: false)]) == [10])
+    }
+
+    @Test func runningProcessesAreKept() {
+        #expect(stale([10, 20], [(pid: 10, isTerminated: false), (pid: 20, isTerminated: false),
+                                 (pid: 99, isTerminated: false)]).isEmpty)
+        #expect(stale([], [(pid: 10, isTerminated: false)]).isEmpty)
+        // Nothing running at all (should not happen): everything known is stale.
+        #expect(stale([10], []) == [10])
+    }
+}
+
 @Suite struct TrackingWindowListTests {
     private func dictionary(id: CGWindowID, pid: pid_t, layer: Int = 0, onScreen: Bool = true, alpha: Double = 1,
                             bounds: CGRect = CGRect(x: 10, y: 20, width: 300, height: 200), name: String? = nil) -> [String: Any] {
