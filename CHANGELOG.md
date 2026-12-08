@@ -13,6 +13,10 @@ All notable changes to this project are documented here. The format follows [Kee
   out. Off by default; existing config files load unchanged.
 
 ### Fixed
+- Windows of menu-bar apps (apps without a Dock icon) no longer stay in the switcher and in `vitrin list`
+  after the app quits or crashes; they used to remain until Vitrin restarted. macOS doesn't announce
+  these apps launching or quitting, so Vitrin now follows the list of running apps instead. A menu-bar app
+  that opens a window is also picked up right away rather than only once it is activated.
 - `vitrin show` now opens the switcher and leaves it open. It used to switch straight to the previous
   window and report "switcher could not open", because no shortcut key is held when the command runs.
 - "Quit apps when their last window closes" no longer stops counting a window when the app was too busy

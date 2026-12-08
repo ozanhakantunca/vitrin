@@ -11,9 +11,10 @@
 // - Observers publish results with `DispatchQueue.main.async`; the tracker applies them and coalesces
 //   `onChange` to at most one call per main run-loop turn.
 //
-// Event sources: NSWorkspace (launch / terminate / activate / hide / unhide / active Space / wake),
-// screen-parameter changes, and one AXObserver per app (window created, element destroyed, focused & main
-// window changed, (de)miniaturized, title changed, moved, resized, app activated / hidden / shown).
+// Event sources: NSWorkspace (launch / terminate / activate / hide / unhide / active Space / wake), KVO on
+// `NSWorkspace.runningApplications` (accessory apps get no launch / terminate notifications), screen-parameter
+// changes, and one AXObserver per app (window created, element destroyed, focused & main window changed,
+// (de)miniaturized, title changed, moved, resized, app activated / hidden / shown).
 
 import AppKit
 import ApplicationServices
@@ -55,6 +56,8 @@ public final class WindowTracker: WindowTracking {
     private var lastRecordedFocus: CGWindowID?
     private var workspaceTokens: [NSObjectProtocol] = []
     private var defaultCenterTokens: [NSObjectProtocol] = []
+    private var runningApplicationsObservation: NSKeyValueObservation?
+    private var runningAppsSyncScheduled = false
     private var changeScheduled = false
     private let ownPID = ProcessInfo.processInfo.processIdentifier
 
@@ -82,6 +85,8 @@ public final class WindowTracker: WindowTracking {
         defaultCenterTokens.forEach(NotificationCenter.default.removeObserver)
         workspaceTokens.removeAll()
         defaultCenterTokens.removeAll()
+        runningApplicationsObservation?.invalidate()
+        runningApplicationsObservation = nil
         for app in apps.values { app.observer.invalidate() }
         apps.removeAll()
         windowsByID.removeAll()
@@ -120,6 +125,7 @@ public final class WindowTracker: WindowTracking {
         zIndex = Tracking.ZOrder.indices(records)
         frontmostPID = Self.frontmostNonSelfPID(ownPID: ownPID) ?? frontmostPID
         seedHistoryIfEmpty(records)
+        pruneTerminatedApps()
         if isObservingAccessibility {
             addRunningApps()
             for app in apps.values {
@@ -243,18 +249,51 @@ public final class WindowTracker: WindowTracking {
         observer.start()
     }
 
+    /// Forgets the app and everything recorded for it: its observer, windows and focus records. Also cleans up
+    /// after a process that is no longer tracked but still owns windows or focus records.
     private func removeApp(pid: pid_t) {
-        guard let app = apps.removeValue(forKey: pid) else { return }
-        app.observer.invalidate()
-        for windowID in windowIDsByPID[pid] ?? [] {
+        var changed = false
+        if let app = apps.removeValue(forKey: pid) {
+            app.observer.invalidate()
+            changed = true
+        }
+        var windowIDs = windowIDsByPID.removeValue(forKey: pid) ?? []
+        for (windowID, info) in windowsByID where info.pid == pid {
+            windowIDs.insert(windowID)
+        }
+        for windowID in windowIDs {
             removeWindow(windowID)
         }
         windowIDsByPID[pid] = nil
         for (windowID, owner) in historyOwners where owner.pid == pid {
             focusHistory.remove(windowID)
             historyOwners[windowID] = nil
+            changed = true
         }
-        scheduleChange()
+        if changed { scheduleChange() } // `removeWindow` schedules its own
+    }
+
+    /// Adds apps that launched and drops the state of processes that are gone. NSWorkspace sends launch and
+    /// terminate notifications only for regular apps; this catches accessory (menu-bar) apps too.
+    private func syncRunningApps() {
+        runningAppsSyncScheduled = false
+        guard isStarted else { return }
+        pruneTerminatedApps()
+        if isObservingAccessibility { addRunningApps() }
+    }
+
+    private func pruneTerminatedApps() {
+        // A tracked process that exited, even if its pid was already reused by a new process.
+        for (pid, app) in apps where app.runningApplication.isTerminated {
+            removeApp(pid: pid)
+        }
+        var known = Set(apps.keys).union(windowIDsByPID.keys)
+        known.formUnion(windowsByID.values.lazy.map(\.pid))
+        known.formUnion(historyOwners.values.lazy.map(\.pid))
+        let running = NSWorkspace.shared.runningApplications.map { (pid: $0.processIdentifier, isTerminated: $0.isTerminated) }
+        for pid in Tracking.Liveness.stalePIDs(known: known, running: running) {
+            removeApp(pid: pid)
+        }
     }
 
     private static func identity(of app: NSRunningApplication) -> Tracking.AppIdentity {
@@ -294,6 +333,12 @@ public final class WindowTracker: WindowTracking {
     // MARK: Notifications
 
     private func registerNotifications() {
+        // Fires for every app, accessory (LSUIElement) ones included; possibly off the main thread.
+        runningApplicationsObservation = NSWorkspace.shared.observe(\.runningApplications) { [weak self] _, _ in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self?.scheduleRunningAppsSync() }
+            }
+        }
         let center = NSWorkspace.shared.notificationCenter
         func observe(_ name: Notification.Name, _ body: @escaping @MainActor (WindowTracker, Notification) -> Void) {
             workspaceTokens.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
@@ -334,6 +379,15 @@ public final class WindowTracker: WindowTracking {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.screensChanged() }
         })
+    }
+
+    /// Coalesces a burst of `runningApplications` changes (an app and its helpers launching) into one sync.
+    private func scheduleRunningAppsSync() {
+        guard isStarted, !runningAppsSyncScheduled else { return }
+        runningAppsSyncScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated { self?.syncRunningApps() }
+        }
     }
 
     private static func application(_ note: Notification) -> NSRunningApplication? {

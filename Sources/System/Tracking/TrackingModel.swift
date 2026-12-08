@@ -192,6 +192,22 @@ extension Tracking {
 // MARK: - Z-order seeding
 
 extension Tracking {
+    /// Which processes the tracker still holds state for although they are gone.
+    ///
+    /// NSWorkspace posts no launch / terminate notifications for accessory (`LSUIElement`) apps, so an app
+    /// like a menu-bar utility that opened a window and then quit or crashed would otherwise keep its windows
+    /// in the switcher until Vitrin restarts. The tracker reconciles against `runningApplications` instead.
+    enum Liveness {
+        /// The pids in `known` (tracked apps, owners of windows and focus records) that are not running:
+        /// missing from `running`, or listed but already terminated.
+        static func stalePIDs(known: Set<pid_t>, running: [(pid: pid_t, isTerminated: Bool)]) -> Set<pid_t> {
+            let alive = Set(running.lazy.filter { !$0.isTerminated }.map(\.pid))
+            return known.subtracting(alive)
+        }
+    }
+}
+
+extension Tracking {
     enum ZOrder {
         /// Front-to-back ids of normal-level, visible windows owned by `pids`: the seed for `FocusHistory` at
         /// launch, so MRU order is sensible before any focus event was observed.
